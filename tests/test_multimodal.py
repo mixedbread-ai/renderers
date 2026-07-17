@@ -665,6 +665,12 @@ def test_multimodal_bridge_extends_and_carries_mm_data(
     ]
 
     initial_rendered = renderer.render(initial, add_generation_prompt=True)
+    prior_mm = initial_rendered.multi_modal_data
+    prior_counts = (
+        len(prior_mm.mm_placeholders.get(modality, [])),
+        len(prior_mm.mm_items.get(modality, [])),
+        len(prior_mm.mm_hashes.get(modality, [])),
+    )
     # ``previous_completion_ids`` mirrors what a sampler would emit starting
     # AFTER the prompt's assistant opener — response text then the renderer's
     # turn-close token (``<|im_end|>`` for Qwen/Kimi,
@@ -715,6 +721,19 @@ def test_multimodal_bridge_extends_and_carries_mm_data(
     hashes = bridged_mm.mm_hashes.get(modality, [])
     assert len(items) == 2 and len(hashes) == 2
 
+    # (2b) The prior turn's sidecar is unchanged — the bridge copies the
+    # per-modality lists, so the carried-forward item doesn't grow the
+    # caller's previous_multi_modal_data in place.
+    assert (
+        (
+            len(prior_mm.mm_placeholders.get(modality, [])),
+            len(prior_mm.mm_items.get(modality, [])),
+            len(prior_mm.mm_hashes.get(modality, [])),
+        )
+        == prior_counts
+        == (1, 1, 1)
+    ), f"{mm_model_name} / {modality}: bridge mutated previous_multi_modal_data"
+
     # (3) Extension contains the new turn's pad run, and its
     # placeholder offset lands inside the extension region.
     pad_id = tokenizer.convert_tokens_to_ids(kit["placeholder_token"])
@@ -727,56 +746,6 @@ def test_multimodal_bridge_extends_and_carries_mm_data(
         f"{mm_model_name} / {modality}: new placeholder offset {new_placeholder.offset} "
         f"sits inside the carried-forward prefix (len={len(prev)})"
     )
-
-
-def test_inkling_bridge_does_not_mutate_prior_mm_data(tiny_image):
-    """Bridging must not mutate the caller's ``previous_multi_modal_data`` —
-    the merge copies the per-modality lists, not just the outer dict, so a
-    carried-forward image doesn't grow the prior turn's list in place."""
-    model = "thinkingmachines/Inkling"
-    if not _hf_snapshot_cached(model):
-        pytest.skip(f"{model}: HF snapshot not cached locally")
-
-    _, processor, renderer = _load_processor_and_renderer(model)
-    initial = [
-        {
-            "role": "user",
-            "content": [
-                _image_content_part(tiny_image),
-                {"type": "text", "text": "Turn one."},
-            ],
-        }
-    ]
-    rendered = renderer.render(initial, add_generation_prompt=True)
-    prior = rendered.multi_modal_data
-    assert prior is not None and len(prior.mm_placeholders["image"]) == 1
-
-    close_id = renderer.get_stop_token_ids()[0]
-    completion_ids = processor.tokenizer.encode("Saw it.", add_special_tokens=False) + [
-        close_id
-    ]
-    new = [
-        {
-            "role": "user",
-            "content": [
-                _image_content_part(tiny_image),
-                {"type": "text", "text": "Turn two."},
-            ],
-        }
-    ]
-    bridged = renderer.bridge_to_next_turn(
-        rendered.token_ids,
-        completion_ids,
-        new,
-        previous_multi_modal_data=prior,
-    )
-    assert bridged is not None
-
-    # The prior sidecar is unchanged; the bridged one carries both images.
-    assert len(prior.mm_placeholders["image"]) == 1
-    assert len(prior.mm_hashes["image"]) == 1
-    assert len(prior.mm_items["image"]) == 1
-    assert len(bridged.multi_modal_data.mm_placeholders["image"]) == 2
 
 
 def test_modality_registry_models_route_to_renderer():
