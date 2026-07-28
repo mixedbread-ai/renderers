@@ -501,7 +501,9 @@ def test_loss_mask_supervises_content_and_whole_tool_call_blocks(renderer, token
     assert "<bos>" in masked and "<bos>" not in supervised
     for marker in ("<|turn>", "<|channel>", "<channel|>", "<|tool>", "<tool|>"):
         assert marker in masked and marker not in supervised
-    assert "<|tool_response>" in masked and "<|tool_response>" not in supervised
+    # ...but the handback token that ends a tool-calling turn is the model's
+    # own emission, so it is supervised; the block it opens is not.
+    assert "<|tool_response>" in supervised
     assert "<tool_response|>" in masked and "<tool_response|>" not in supervised
 
 
@@ -515,9 +517,40 @@ def test_loss_mask_covers_exactly_the_assistant_bodies(renderer, tokenizer):
         "I'll start with a broad search."
         '<|tool_call>call:search_corpus{filter_by:[<|"|>a<|"|>,<|"|>b<|"|>],'
         'query:<|"|>sparse attention<|"|>}<tool_call|>'
+        "<|tool_response>"
         '<|tool_call>call:submit_ranking{chunks:[{chunk_id:<|"|>chunk-1<|"|>,'
         "score:1}]}<tool_call|>"
+        "<|tool_response>"
     )
+
+
+def test_only_the_first_response_of_a_run_is_a_handback(renderer, tokenizer):
+    """Parallel tool calls: the model emits one stop token, not one per
+    response, so only the first ``<|tool_response>`` is supervised."""
+    messages = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": "two at once",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "id": "c1",
+                    "function": {"name": "search_corpus", "arguments": {"query": "a"}},
+                },
+                {
+                    "type": "function",
+                    "id": "c2",
+                    "function": {"name": "search_corpus", "arguments": {"query": "b"}},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ra"},
+        {"role": "tool", "tool_call_id": "c2", "content": "rb"},
+    ]
+    sample = build_training_sample(renderer, messages, tools=TOOLS)
+    handbacks = [flag for tid, flag in zip(sample.token_ids, sample.loss_mask) if tid == renderer._str]
+    assert handbacks == [True, False]
 
 
 def test_loss_mask_excludes_every_tool_response_body(renderer, tokenizer):

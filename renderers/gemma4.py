@@ -63,23 +63,27 @@ Loss mask
 signal, and with prime-rl's default SFT loss config it *is* the loss mask
 (``build_training_sample`` with ``role_to_mask=None``). It is True over
 assistant ``content`` and over the whole ``<|tool_call>...<tool_call|>``
-block including both markers, and over the ``<turn|>`` that closes a model
-turn whose last assistant segment made no tool call (the model's own stop
-signal in that case). It is False over ``<bos>``, the system turn and its
-tool declarations, user turns, turn headers, thought prefills, tool
-response blocks and every inter-turn ``\\n``.
+block including both markers, and over whichever token ends the turn: the
+``<turn|>`` closing a turn whose last assistant segment made no tool call,
+or the ``<|tool_response>`` handing control back after one. It is False
+over ``<bos>``, the system turn and its tool declarations, user turns, turn
+headers, thought prefills, tool response *bodies* and every inter-turn
+``\\n``.
 
-One interpretation is worth stating explicitly. ``<|tool_response>``
+The turn-handback token deserves its own note. ``<|tool_response>``
 (id 50) is both the opening marker of a harness-injected block *and* a
 generation stop token (``generation_config.json`` lists eos ids
-``[1, 106, 50]``), so at sampling time the model itself emits it to hand
-control back to the harness. GLM's analogous ``<|observation|>`` is marked
-``is_sampled=True`` by :mod:`renderers.glm45`. Here it is marked
-``is_sampled=False``: the mask policy for this corpus places the whole
-tool-response block at weight 0. The consequence is that a turn ending in
-a tool call trains no stop token — flip ``is_sampled`` on the
-``<|tool_response>`` emission in :meth:`_render_tool_response` to change
-that.
+``[1, 106, 50]``), so at sampling time the model emits it itself to end
+its turn — exactly as GLM's ``<|observation|>`` works in
+:mod:`renderers.glm45`, which marks it ``is_sampled=True`` for the same
+reason. Supervising it matters more here than the "it opens a harness
+block" reading suggests: every assistant turn in the target corpus ends in
+a tool call, so masking it would train *zero* turn-terminating tokens
+anywhere, where the comparable Qwen run supervised ``<|im_end|>`` on every
+assistant turn. Only the *first* response after an assistant message
+carries the signal (following ``<|tool_response>`` markers in a run of
+parallel responses are genuinely harness-injected), so the cost is one
+supervised token per assistant tool-call turn.
 """
 
 from __future__ import annotations
@@ -720,17 +724,23 @@ class Gemma4Renderer:
     ) -> None:
         """One ``<|tool_response>response:NAME{...}<tool_response|>`` block.
 
-        Harness-injected: every token is ``is_sampled=False``, including the
-        ``<|tool_response>`` opener the model emits as its stop signal (see
-        the module docstring). The response payload carries
-        ``is_content=True`` so ``content_sft_roles={"tool"}`` can supervise
-        tool bodies without the wrapper.
+        The block body is harness-injected, so every token is
+        ``is_sampled=False``; the payload carries ``is_content=True`` so
+        ``content_sft_roles={"tool"}`` can supervise tool bodies without the
+        wrapper.
+
+        The opening ``<|tool_response>`` is the exception. Directly after an
+        assistant message it is the model's own turn-handback stop token, so
+        it is marked sampled (see the module docstring). Later markers in a
+        run of parallel responses follow another tool message, not the
+        model's emission, and stay masked.
         """
         msg = body[pos]
         name = self._tool_name(body, pos)
         response = msg.get("content")
+        hands_back = pos > 0 and body[pos - 1].get("role") == "assistant"
 
-        emit_special(self._str, msg_idx, is_sampled=False, is_content=False)
+        emit_special(self._str, msg_idx, is_sampled=hands_back, is_content=False)
         if isinstance(response, Mapping):
             emit_text(f"response:{name}{{", msg_idx, is_sampled=False, is_content=False)
             emit_text(
