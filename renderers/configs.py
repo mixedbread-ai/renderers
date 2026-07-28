@@ -37,9 +37,7 @@ def _reject_thinking_retention_conflict(
     fields_set = config.__pydantic_fields_set__
     requested = getattr(config, "thinking_retention", None)
     if kwarg_name in fields_set and requested is not None:
-        implied = (
-            false_implies if getattr(config, kwarg_name) is False else true_implies
-        )
+        implied = false_implies if getattr(config, kwarg_name) is False else true_implies
         if requested == implied:
             return
         raise ValueError(
@@ -393,6 +391,22 @@ class Hy3RendererConfig(BaseRendererConfig):
         return self
 
 
+class Gemma4RendererConfig(BaseRendererConfig):
+    """Google Gemma 4 renderer config.
+
+    The renderer implements the ``enable_thinking=false`` polarity of the
+    canonical Gemma 4 chat template and never renders historical
+    ``reasoning`` / ``reasoning_content``, so there is no template kwarg to
+    mirror — every model turn opens with the same empty thought prefill the
+    sampler sees. ``thinking_retention`` is therefore a no-op on the token
+    stream (same contract as Llama-3 / Kimi-K2) and only informs bridge
+    policy. See :mod:`renderers.gemma4` for the training-order divergences
+    from the canonical template.
+    """
+
+    name: Literal["gemma-4"] = "gemma-4"
+
+
 class GptOssRendererConfig(BaseRendererConfig):
     """OpenAI gpt-oss (harmony) renderer config.
 
@@ -675,6 +689,7 @@ RendererConfig = Annotated[
         GLM5RendererConfig,
         GLM51RendererConfig,
         GLM45RendererConfig,
+        Gemma4RendererConfig,
         GptOssRendererConfig,
         Hy3RendererConfig,
         KimiK2RendererConfig,
@@ -715,6 +730,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "glm-5": GLM5RendererConfig,
     "glm-5.1": GLM51RendererConfig,
     "glm-4.5": GLM45RendererConfig,
+    "gemma-4": Gemma4RendererConfig,
     "gpt-oss": GptOssRendererConfig,
     "hy3": Hy3RendererConfig,
     "kimi-k2": KimiK2RendererConfig,
@@ -733,10 +749,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
 def _config_class_for(name: str) -> type[BaseRendererConfig]:
     cls = _CONFIG_BY_NAME.get(name)
     if cls is None:
-        raise ValueError(
-            f"No renderer config registered for name={name!r}. "
-            f"Known: {sorted(_CONFIG_BY_NAME)}"
-        )
+        raise ValueError(f"No renderer config registered for name={name!r}. Known: {sorted(_CONFIG_BY_NAME)}")
     return cls
 
 
@@ -763,6 +776,7 @@ __all__ = [
     "GLM45RendererConfig",
     "GLM51RendererConfig",
     "GLM5RendererConfig",
+    "Gemma4RendererConfig",
     "GptOssRendererConfig",
     "Hy3RendererConfig",
     "KimiK25RendererConfig",
