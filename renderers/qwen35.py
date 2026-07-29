@@ -11,6 +11,13 @@ wrapper, so every turn sampled with thinking disabled contains it — stripping
 it on re-render would make the same conversation produce different tokens
 depending on when it is rendered. See ``tests/test_disabled_thinking_stability.py``.
 
+``Qwen35RendererConfig.preserve_thinking`` lifts the template's
+``last_query_index`` gate so historical assistant turns keep their real
+``<think>`` blocks. Qwen3.5's own Jinja has no such kwarg (Qwen3.6's does);
+it exists for Qwen3.5-template fine-tunes that dropped the gate — e.g.
+``nex-agi/Nex-N2-mini``, whose template renders ``reasoning_content``
+unconditionally — and for training a thinks-retained multi-turn harness.
+
 Multimodal: the Qwen3.5 family is itself a VLM (HF tag ``image-text-to-text``;
 processor class ``Qwen3VLProcessor``). When a user/tool message carries an
 ``ImagePart``, the renderer emits the same ``<|vision_start|>``+N×``<|image_pad|>``

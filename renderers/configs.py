@@ -215,11 +215,34 @@ class Qwen35RendererConfig(BaseRendererConfig):
     running across the entire conversation. Mirrors the chat template's
     ``add_vision_id`` toggle."""
 
+    preserve_thinking: bool = False
+    """When ``True``, keep historical ``<think>`` blocks even before the
+    last real user query — same semantics as
+    :attr:`Qwen36RendererConfig.preserve_thinking`, but a renderer
+    convention rather than a Jinja kwarg: Qwen3.5's own template gates
+    thinking on ``last_query_index`` and offers no override. Set it for
+    Qwen3.5-template fine-tunes whose template drops that gate (e.g.
+    ``nex-agi/Nex-N2-mini``, which renders ``reasoning_content`` on every
+    assistant turn), or to train/serve a thinks-retained harness."""
+
     image_cache_max: int = 256
     """FIFO bound on the per-renderer image processor cache. Renderer-
     internal — not a Jinja chat-template kwarg."""
 
-    _internal_fields = frozenset({"image_cache_max"})
+    # ``preserve_thinking`` has no Qwen3.5 Jinja analogue, so it is excluded
+    # from the ``apply_chat_template`` parity matrix (same treatment as
+    # DeepSeek V3 / Kimi K2 ``enable_thinking``).
+    _internal_fields = frozenset({"image_cache_max", "preserve_thinking"})
+
+    @model_validator(mode="after")
+    def _check_thinking_retention(self):
+        _reject_thinking_retention_conflict(
+            self,
+            "preserve_thinking",
+            true_implies="all",
+            false_implies="tool_cycle",
+        )
+        return self
 
 
 class Qwen36RendererConfig(BaseRendererConfig):
