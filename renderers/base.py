@@ -1321,6 +1321,7 @@ def _populate_registry():
     from renderers.qwen3_vl import Qwen3VLRenderer
     from renderers.qwen35 import Qwen35Renderer
     from renderers.qwen36 import Qwen36Renderer
+    from renderers.qwen36_hybrid import Qwen36HybridRenderer
 
     RENDERER_REGISTRY.update(
         {
@@ -1330,6 +1331,7 @@ def _populate_registry():
             "qwen3-vl": Qwen3VLRenderer,
             "qwen3.5": Qwen35Renderer,
             "qwen3.6": Qwen36Renderer,
+            "qwen3.6-hybrid": Qwen36HybridRenderer,
             "glm-5": GLM5Renderer,
             "glm-5.1": GLM51Renderer,
             "glm-4.5": GLM45Renderer,

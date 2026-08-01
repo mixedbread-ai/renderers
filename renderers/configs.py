@@ -277,6 +277,42 @@ class Qwen36RendererConfig(BaseRendererConfig):
         return self
 
 
+class Qwen36HybridRendererConfig(Qwen36RendererConfig):
+    """Qwen3.6 hybrid think/no-think TRAINING renderer config.
+
+    Token stream is byte-identical to ``name="qwen3.6"`` with
+    ``preserve_thinking=True``; only the loss mask differs: assistant
+    turns without ``reasoning_content`` render the disabled-mode
+    ``<think>\\n\\n</think>\\n\\n`` scaffold MASKED (never supervised),
+    and ``supervise_history=False`` restricts supervision to the final
+    assistant turn for turn-level SFT examples. See
+    ``renderers/qwen36_hybrid.py``.
+    """
+
+    name: Literal["qwen3.6-hybrid"] = "qwen3.6-hybrid"  # type: ignore[assignment]
+
+    preserve_thinking: bool = True
+    """Default flipped vs ``qwen3.6``: hybrid training data carries its
+    thinking assignments in the messages, so history must retain them.
+    ``False`` restores the stock ``last_query_index`` gate for turns WITH
+    reasoning (no-think turns keep their masked scaffold either way) —
+    it also forfeits prefix stability, so leave it ``True`` for
+    turn-level builds."""
+
+    supervise_history: bool = True
+    """When ``False``, only the final assistant message keeps its sampled
+    (trainable) bits; earlier assistant turns render identically but at
+    zero loss. Set ``False`` when training on turn-level examples whose
+    target is the last turn only."""
+
+    # This is a training-mask renderer: it deliberately deviates from the
+    # Jinja template's history stripping (masked scaffold re-emission), so
+    # it is excluded from the apply_chat_template parity matrix.
+    _internal_fields = frozenset(
+        {"image_cache_max", "preserve_thinking", "supervise_history"}
+    )
+
+
 class Qwen3VLRendererConfig(BaseRendererConfig):
     """Qwen3-VL renderer config."""
 
@@ -708,6 +744,7 @@ RendererConfig = Annotated[
         PrimeQwen3RendererConfig,
         Qwen35RendererConfig,
         Qwen36RendererConfig,
+        Qwen36HybridRendererConfig,
         Qwen3VLRendererConfig,
         GLM5RendererConfig,
         GLM51RendererConfig,
@@ -749,6 +786,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "prime-qwen3": PrimeQwen3RendererConfig,
     "qwen3.5": Qwen35RendererConfig,
     "qwen3.6": Qwen36RendererConfig,
+    "qwen3.6-hybrid": Qwen36HybridRendererConfig,
     "qwen3-vl": Qwen3VLRendererConfig,
     "glm-5": GLM5RendererConfig,
     "glm-5.1": GLM51RendererConfig,
@@ -812,6 +850,7 @@ __all__ = [
     "Nemotron3UltraRendererConfig",
     "PrimeQwen3RendererConfig",
     "Qwen35RendererConfig",
+    "Qwen36HybridRendererConfig",
     "Qwen36RendererConfig",
     "Qwen3RendererConfig",
     "Qwen3VLRendererConfig",
