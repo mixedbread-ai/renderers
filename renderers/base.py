@@ -1026,6 +1026,11 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     "Qwen/Qwen3-VL-4B-Instruct": "qwen3-vl",
     "Qwen/Qwen3-VL-8B-Instruct": "qwen3-vl",
     "Qwen/Qwen3-VL-30B-A3B-Instruct": "qwen3-vl",
+    # PaddleOCR-VL (0.9B OCR VLM). Fine-tuned checkpoints are local
+    # paths, not hub ids, so they miss this exact-match lookup by
+    # design and must select the renderer explicitly with
+    # ``renderer.name = "paddleocr-vl"``.
+    "PaddlePaddle/PaddleOCR-VL": "paddleocr-vl",
     # GLM-5 family (GLM-4.7 reuses the GLM-5 template).
     "zai-org/GLM-5": "glm-5",
     "zai-org/GLM-5-FP8": "glm-5",
@@ -1115,6 +1120,12 @@ MULTIMODAL_MODELS: dict[str, set[str]] = {
     # ``grid_thws``.
     "moonshotai/Kimi-K2.5": {"image"},
     "moonshotai/Kimi-K2.6": {"image"},
+    # PaddleOCR-VL wraps each image as
+    # ``<|IMAGE_START|>``N×``<|IMAGE_PLACEHOLDER|>``<|IMAGE_END|>`` with
+    # the same ``grid_thw.prod() // merge_size**2`` expansion as
+    # Qwen-VL. Its config declares a video token the renderer does not
+    # support, so only ``image`` is listed.
+    "PaddlePaddle/PaddleOCR-VL": {"image"},
 }
 
 
@@ -1319,6 +1330,7 @@ def _populate_registry():
     from renderers.llama_3 import Llama3Renderer
     from renderers.minimax_m2 import MiniMaxM2Renderer
     from renderers.nemotron3 import Nemotron3Renderer, Nemotron3UltraRenderer
+    from renderers.paddleocr_vl import PaddleOCRVLRenderer
     from renderers.prime_qwen3 import PrimeQwen3Renderer
     from renderers.qwen3 import Qwen3Renderer
     from renderers.qwen3_vl import Qwen3VLRenderer
@@ -1331,6 +1343,7 @@ def _populate_registry():
             "qwen3": Qwen3Renderer,
             "prime-qwen3": PrimeQwen3Renderer,
             "qwen3-vl": Qwen3VLRenderer,
+            "paddleocr-vl": PaddleOCRVLRenderer,
             "qwen3.5": Qwen35Renderer,
             "qwen3.6": Qwen36Renderer,
             "glm-5": GLM5Renderer,

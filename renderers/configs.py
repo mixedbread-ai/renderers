@@ -270,6 +270,34 @@ class Qwen3VLRendererConfig(BaseRendererConfig):
     _internal_fields = frozenset({"image_cache_max"})
 
 
+class PaddleOCRVLRendererConfig(BaseRendererConfig):
+    """PaddleOCR-VL renderer config.
+
+    The chat template takes no kwargs — it has no thinking, tool or
+    vision-numbering knobs — so every field here is renderer-internal
+    image-pipeline configuration.
+    """
+
+    name: Literal["paddleocr-vl"] = "paddleocr-vl"
+
+    max_pixels: int | None = None
+    """Override for the image processor's ``size["longest_edge"]``
+    (pixels after patch-aligned resize). ``None`` keeps the value saved
+    in the checkpoint's ``processor_config.json``. Rollout must use the
+    same value the training pipeline used, or the image token counts
+    diverge."""
+
+    min_pixels: int | None = None
+    """Override for the image processor's ``size["shortest_edge"]``.
+    ``None`` keeps the checkpoint's saved value."""
+
+    image_cache_max: int = 256
+    """FIFO bound on the per-renderer image processor cache. Renderer-
+    internal — not a Jinja chat-template kwarg."""
+
+    _internal_fields = frozenset({"max_pixels", "min_pixels", "image_cache_max"})
+
+
 class GLM5RendererConfig(BaseRendererConfig):
     """GLM-5 renderer config."""
 
@@ -672,6 +700,7 @@ RendererConfig = Annotated[
         Qwen35RendererConfig,
         Qwen36RendererConfig,
         Qwen3VLRendererConfig,
+        PaddleOCRVLRendererConfig,
         GLM5RendererConfig,
         GLM51RendererConfig,
         GLM45RendererConfig,
@@ -712,6 +741,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "qwen3.5": Qwen35RendererConfig,
     "qwen3.6": Qwen36RendererConfig,
     "qwen3-vl": Qwen3VLRendererConfig,
+    "paddleocr-vl": PaddleOCRVLRendererConfig,
     "glm-5": GLM5RendererConfig,
     "glm-5.1": GLM51RendererConfig,
     "glm-4.5": GLM45RendererConfig,
@@ -773,6 +803,7 @@ __all__ = [
     "MiniMaxM2RendererConfig",
     "Nemotron3RendererConfig",
     "Nemotron3UltraRendererConfig",
+    "PaddleOCRVLRendererConfig",
     "PrimeQwen3RendererConfig",
     "Qwen35RendererConfig",
     "Qwen36RendererConfig",

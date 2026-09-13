@@ -83,10 +83,21 @@ def _hf_snapshot_cached(model_name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# Models declared multimodal but deliberately outside this matrix: their
+# chat template is not qwen-shaped, so the shared fixtures (tool-response
+# images, ``add_vision_id``, multi-turn bridges) have no analogue. Each
+# has its own parity file instead.
+_OWN_PARITY_FILE: dict[str, str] = {
+    "PaddlePaddle/PaddleOCR-VL": "tests/test_paddleocr_vl_parity.py",
+}
+
+
 def _modality_cases():
     """Flatten ``MULTIMODAL_MODELS`` into ``(model, modality)`` pairs."""
     out: list[tuple[str, str]] = []
     for model, modalities in MULTIMODAL_MODELS.items():
+        if model in _OWN_PARITY_FILE:
+            continue
         for modality in sorted(modalities):
             out.append((model, modality))
     return out

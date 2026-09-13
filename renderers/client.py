@@ -435,6 +435,7 @@ def _build_mm_features(
     (``MultiModalData``) is already framework-agnostic and does not need
     to change. Don't pre-build the abstraction with one engine in tree.
     """
+    from renderers.paddleocr_vl import PaddleOCRVLRenderer
     from renderers.qwen3_vl import Qwen3VLRenderer
     from renderers.qwen35 import Qwen35Renderer
 
@@ -451,10 +452,78 @@ def _build_mm_features(
     if issubclass(renderer_cls, (Qwen3VLRenderer, Qwen35Renderer)):
         return _build_qwen_vl_features(mm_data, spatial_merge_size=2)
 
+    if issubclass(renderer_cls, PaddleOCRVLRenderer):
+        return _build_paddleocr_vl_features(mm_data)
+
     raise NotImplementedError(
         f"Multimodal serialization not implemented for {renderer_cls.__name__}. "
         "Add a dispatch branch in renderers.client._build_mm_features."
     )
+
+
+def _build_paddleocr_vl_features(mm_data: MultiModalData) -> dict[str, Any]:
+    """vLLM features payload for PaddleOCR-VL.
+
+    Simpler than the Qwen-VL path: vLLM's ``PaddleOCRVLMultiModalProcessor``
+    declares both fields as ``MultiModalFieldConfig.batched("image")``, so the
+    item dimension is just the outer sequence — no flat-field factory, no patch
+    offsets. It also splits ``pixel_values`` per image before building the
+    items, which is already how the renderer stores them (one processor call per
+    image), so they go in as a list with one entry per image rather than one
+    concatenated tensor.
+
+    Assumes the caller verified ``mm_data`` is non-empty.
+    """
+    try:
+        import torch
+        from transformers.feature_extraction_utils import BatchFeature
+        from vllm.entrypoints.serve.disagg.mm_serde import encode_mm_kwargs_item
+        from vllm.multimodal.inputs import MultiModalFieldConfig, MultiModalKwargsItems
+    except ImportError as exc:
+        raise RuntimeError(
+            "Multimodal generate via /inference/v1/generate requires `vllm` "
+            "and `torch` to encode the features payload. Install vLLM in this "
+            "environment, or pre-build features upstream."
+        ) from exc
+
+    out: dict[str, Any] = {
+        "mm_hashes": {},
+        "mm_placeholders": {},
+        "kwargs_data": {},
+    }
+
+    image_items = mm_data.mm_items.get("image") or []
+    if image_items:
+        # mm_items ship numpy arrays (the renderer is torch-free); convert at
+        # this vLLM-glue boundary, where torch is already a hard dependency.
+        hf_inputs = BatchFeature(
+            data={
+                "pixel_values": [
+                    torch.as_tensor(it["pixel_values"]) for it in image_items
+                ],
+                "image_grid_thw": torch.cat(
+                    [torch.as_tensor(it["image_grid_thw"]) for it in image_items], dim=0
+                ),
+            }
+        )
+        config = {
+            "pixel_values": MultiModalFieldConfig.batched("image"),
+            "image_grid_thw": MultiModalFieldConfig.batched("image"),
+        }
+        kwargs_items = MultiModalKwargsItems.from_hf_inputs(hf_inputs, config)
+        out["kwargs_data"]["image"] = [
+            encode_mm_kwargs_item(it) for it in kwargs_items["image"]
+        ]
+        out["mm_hashes"]["image"] = list(mm_data.mm_hashes.get("image") or [])
+        out["mm_placeholders"]["image"] = [
+            {"offset": p.offset, "length": p.length}
+            for p in mm_data.mm_placeholders.get("image") or []
+        ]
+
+    if not any(out["kwargs_data"].values()):
+        out["kwargs_data"] = None
+
+    return out
 
 
 def _build_qwen_vl_features(
