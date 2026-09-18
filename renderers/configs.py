@@ -291,11 +291,15 @@ class PaddleOCRVLRendererConfig(BaseRendererConfig):
     """Override for the image processor's ``size["shortest_edge"]``.
     ``None`` keeps the checkpoint's saved value."""
 
-    image_cache_max: int = 256
-    """FIFO bound on the per-renderer image processor cache. Renderer-
-    internal — not a Jinja chat-template kwarg."""
+    image_cache_max: int = Field(256, ge=0)
+    """Maximum processed-image/encoded-feature entries, shared across a
+    renderer pool. Zero disables retention."""
 
-    _internal_fields = frozenset({"max_pixels", "min_pixels", "image_cache_max"})
+    image_cache_max_bytes: int = Field(256 * 1024 * 1024, ge=0)
+    """Conservative retained-byte bound for the shared image cache. Does not
+    include in-flight work or features still held by active rollouts."""
+
+    _internal_fields = frozenset({"max_pixels", "min_pixels", "image_cache_max", "image_cache_max_bytes"})
 
 
 class GLM5RendererConfig(BaseRendererConfig):

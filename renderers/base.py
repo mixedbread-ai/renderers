@@ -901,6 +901,13 @@ class RendererPool:
             # checkout has been served.
             sample = self._pool.queue[0]
 
+        share_image_cache = getattr(sample, "share_image_cache", None)
+        if share_image_cache is not None:
+            if self._pool is not None:
+                for renderer in self._pool.queue:
+                    renderer.share_image_cache(sample)
+            self.image_cache = sample.image_cache
+
         # Snapshot the protocol-shaped attributes from a sample renderer.
         # They are constant per renderer class, so resolving them once at
         # construction (a) eliminates per-call ``getattr``/``isinstance``
@@ -1391,6 +1398,10 @@ def create_renderer_pool(
     ``trust_remote_code`` policy (default off; Moonshot Kimi-K2 family
     opts in with a pinned ``revision``).
     """
+
+    # Transformers' lazy exports must initialize before concurrent factories
+    # or image-processing calls can race on their first import.
+    from transformers import AutoProcessor, AutoTokenizer  # noqa: F401
 
     def factory() -> Renderer:
         tokenizer = load_tokenizer(tokenizer_name_or_path)

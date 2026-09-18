@@ -41,6 +41,7 @@ on a ``"\\n"`` boundary, which this tokenizer emits as an atomic
 
 from __future__ import annotations
 
+import hashlib
 from math import ceil
 from typing import Any
 
@@ -57,6 +58,7 @@ from renderers.base import (
     resolve_thinking_retention,
 )
 from renderers.configs import PaddleOCRVLRendererConfig
+from renderers.image_cache import ImageCache
 from renderers.parsing import _strip_stop_tokens
 from renderers.qwen3_vl import (
     _Emitter,
@@ -139,11 +141,17 @@ class PaddleOCRVLRenderer:
         self._image_end = self._token_id("<|IMAGE_END|>")
         self._image_token = self._token_id("<|IMAGE_PLACEHOLDER|>")
 
-        # Per-instance image-processor cache, keyed by content hash and
-        # bounded FIFO. The same page crop is re-seen across every
-        # rollout of one example, and the processor call dominates the
-        # renderer hot path.
-        self._image_cache: dict[str, tuple[Any, int]] = {}
+        self.image_cache = ImageCache(self.config.image_cache_max, self.config.image_cache_max_bytes)
+
+    def share_image_cache(self, other: PaddleOCRVLRenderer) -> None:
+        """Share only within a pool using the same processor contract."""
+        if (
+            self.config != other.config
+            or self._processor is not other._processor
+            or self._tokenizer.name_or_path != other._tokenizer.name_or_path
+        ):
+            raise ValueError("Cannot share an image cache across different processors/configs")
+        self.image_cache = other.image_cache
 
     def _token_id(self, token: str) -> int:
         tid = self._tokenizer.convert_tokens_to_ids(token)
@@ -208,12 +216,32 @@ class PaddleOCRVLRenderer:
         hash is taken after padding so it keys the exact pixels the
         processor saw.
         """
-        pil = pad_thin_image(_load_pil_image(part))
-        h = _image_hash(pil)
-        cached = self._image_cache.get(h)
-        if cached is not None:
-            out, num_image_tokens = cached
-            return out, num_image_tokens, h
+        # Immutable inline sources can hit before PNG decoding. Mutable PIL
+        # images, file paths and HTTP URLs must still be read and pixel-hashed.
+        if "image" in part:
+            raw = part["image"]
+        elif "image_url" in part:
+            raw = part["image_url"]
+            if isinstance(raw, dict):
+                raw = raw.get("url")
+        else:
+            raw = part.get("url") or part.get("path")
+        if isinstance(raw, str) and raw.startswith("data:"):
+            key = ("inline", hashlib.sha256(raw.encode()).digest())
+        elif isinstance(raw, bytes):
+            key = ("inline", hashlib.sha256(raw).digest())
+        else:
+            pil = pad_thin_image(_load_pil_image(part))
+            h = _image_hash(pil)
+            return self.image_cache.get_or_compute(("pixels", h), lambda: self._process_pixels(pil, h))
+
+        def process():
+            pil = pad_thin_image(_load_pil_image(part))
+            return self._process_pixels(pil, _image_hash(pil))
+
+        return self.image_cache.get_or_compute(key, process)
+
+    def _process_pixels(self, pil, h):
         image_processor = self._get_processor().image_processor
         out = image_processor(
             images=[pil],
@@ -223,9 +251,6 @@ class PaddleOCRVLRenderer:
         grid_thw = out["image_grid_thw"][0]
         merge_size = image_processor.merge_size
         num_image_tokens = int(grid_thw.prod()) // (merge_size * merge_size)
-        if len(self._image_cache) >= self.config.image_cache_max:
-            self._image_cache.pop(next(iter(self._image_cache)))
-        self._image_cache[h] = (out, num_image_tokens)
         return out, num_image_tokens, h
 
     @staticmethod

@@ -17,10 +17,10 @@ from __future__ import annotations
 import base64
 import io
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-
 from renderers import PaddleOCRVLRendererConfig, create_renderer
 from renderers.base import load_tokenizer
 
@@ -105,9 +105,7 @@ def _template_messages(prompt: str, target: str | None = None):
         }
     ]
     if target is not None:
-        messages.append(
-            {"role": "assistant", "content": [{"type": "text", "text": target}]}
-        )
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": target}]})
     return messages
 
 
@@ -116,9 +114,7 @@ def _expected_ids(processor, messages, *, add_generation_prompt, image_tokens):
 
     Mirrors ``training/train/paddle/preflight.py::expanded_ids``.
     """
-    rendered = processor.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=add_generation_prompt
-    )
+    rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_generation_prompt)
     chunks = rendered.split(processor.image_token)
     assert len(chunks) - 1 == len(image_tokens), (
         "chat template emitted a different number of image placeholders "
@@ -127,9 +123,7 @@ def _expected_ids(processor, messages, *, add_generation_prompt, image_tokens):
     out = chunks[0]
     for count, chunk in zip(image_tokens, chunks[1:]):
         out += processor.image_token * count + chunk
-    return processor.tokenizer(out, add_special_tokens=False, truncation=False)[
-        "input_ids"
-    ]
+    return processor.tokenizer(out, add_special_tokens=False, truncation=False)["input_ids"]
 
 
 def _num_image_tokens(processor, image: Image.Image) -> int:
@@ -258,10 +252,7 @@ def test_thin_crop_padding_is_load_bearing(processor):
 
     padded = pad_thin_image(thin)
     width, height = padded.size
-    assert (
-        max(width, height) / min(width, height)
-        <= (THIN_CROP_PADDING["max_aspect_ratio"])
-    )
+    assert max(width, height) / min(width, height) <= (THIN_CROP_PADDING["max_aspect_ratio"])
     assert _num_image_tokens(processor, padded) > 0
     assert pad_thin_image(_make_image(640, 480)).size == (640, 480)
 
@@ -277,9 +268,7 @@ def test_prompt_is_prefix_of_full_render(renderer):
         ],
     }
     prompt_ids = renderer.render_ids([user], add_generation_prompt=True)
-    full_ids = renderer.render_ids(
-        [user, {"role": "assistant", "content": [{"type": "text", "text": TARGET}]}]
-    )
+    full_ids = renderer.render_ids([user, {"role": "assistant", "content": [{"type": "text", "text": TARGET}]}])
     assert full_ids[: len(prompt_ids)] == prompt_ids
 
 
@@ -307,9 +296,7 @@ def test_multi_modal_data_anchors_placeholders(renderer):
     image_token = renderer._image_token
     run = [i for i, t in enumerate(rendered.token_ids) if t == image_token]
     (placeholder,) = mm.mm_placeholders["image"]
-    assert run == list(
-        range(placeholder.offset, placeholder.offset + placeholder.length)
-    )
+    assert run == list(range(placeholder.offset, placeholder.offset + placeholder.length))
     assert renderer.mm_token_type_id_map == {image_token: 1}
 
 
@@ -338,9 +325,7 @@ def test_attribution_and_stop_tokens(renderer):
     assert renderer._tokenizer.decode(sampled[:-1]) == TARGET
 
     # Assistant sampled tokens are body; the ``Assistant:\n`` opener is not.
-    for is_sampled, is_content, msg_idx in zip(
-        rendered.sampled_mask, rendered.is_content, rendered.message_indices
-    ):
+    for is_sampled, is_content, msg_idx in zip(rendered.sampled_mask, rendered.is_content, rendered.message_indices):
         if msg_idx == 1:
             assert is_sampled == is_content
 
@@ -368,12 +353,129 @@ def test_max_pixels_override_changes_token_count(processor):
     ]
 
     saved = create_renderer(tokenizer, PaddleOCRVLRendererConfig())
-    overridden = create_renderer(
-        tokenizer, PaddleOCRVLRendererConfig(max_pixels=MAX_PIXELS)
-    )
+    overridden = create_renderer(tokenizer, PaddleOCRVLRendererConfig(max_pixels=MAX_PIXELS))
     saved_run = saved.render(messages, add_generation_prompt=True)
     override_run = overridden.render(messages, add_generation_prompt=True)
 
     saved_len = saved_run.multi_modal_data.mm_placeholders["image"][0].length
     override_len = override_run.multi_modal_data.mm_placeholders["image"][0].length
     assert override_len > saved_len
+
+
+def test_pool_cache_preserves_pixels_tokens_and_features(renderer):
+    import numpy as np
+    from renderers.base import create_renderer_pool
+    from renderers.client import _build_mm_features, _build_paddleocr_vl_features
+
+    pool = create_renderer_pool(str(CHECKPOINT), PaddleOCRVLRendererConfig(max_pixels=MAX_PIXELS), size=4)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": _data_uri(_make_image(720, 320))}},
+                {"type": "text", "text": PROMPT},
+            ],
+        }
+    ]
+
+    def render(_):
+        return pool.render(messages, add_generation_prompt=True)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(render, range(16)))
+    expected = renderer.render(messages, add_generation_prompt=True)
+    for actual in results:
+        for attr in ("token_ids", "sampled_mask", "is_content", "message_indices"):
+            assert getattr(actual, attr) == getattr(expected, attr)
+        assert actual.multi_modal_data.mm_hashes == expected.multi_modal_data.mm_hashes
+        assert actual.multi_modal_data.mm_placeholders == expected.multi_modal_data.mm_placeholders
+        for name in ("pixel_values", "image_grid_thw"):
+            np.testing.assert_array_equal(
+                actual.multi_modal_data.mm_items["image"][0][name],
+                expected.multi_modal_data.mm_items["image"][0][name],
+            )
+    stats = pool.image_cache.stats()
+    assert stats["misses"] == 1
+    assert stats["hits"] + stats["coalesced"] == 15
+    uncached_features = _build_paddleocr_vl_features(expected.multi_modal_data)
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        features = list(executor.map(lambda r: _build_mm_features(pool, r.multi_modal_data), results))
+    assert all(f == uncached_features for f in features)
+    assert pool.image_cache.stats()["misses"] == 2
+
+    from vllm.entrypoints.serve.disagg.mm_serde import decode_mm_kwargs_item
+
+    def different_image(index):
+        image = _make_image(224 + index * 16, 192)
+        image.putpixel((10, 10), (index, 0, 0))
+        rendered = pool.render([{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": _data_uri(image)}},
+            {"type": "text", "text": PROMPT},
+        ]}], add_generation_prompt=True)
+        return rendered, _build_mm_features(pool, rendered.multi_modal_data)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        distinct = list(executor.map(different_image, range(8)))
+    # Decode serially: vLLM's decoder, like its encoder, has per-call state.
+    for rendered, wire in distinct:
+        decoded = decode_mm_kwargs_item(wire["kwargs_data"]["image"][0])
+        assert wire["mm_hashes"] == rendered.multi_modal_data.mm_hashes
+        for name, value in rendered.multi_modal_data.mm_items["image"][0].items():
+            recovered = decoded[name].data.numpy()
+            original = np.asarray(value)
+            expected_value = original if recovered.shape == original.shape else original[0]
+            np.testing.assert_array_equal(recovered, expected_value)
+
+
+def test_image_cache_is_bounded_and_failures_are_retryable():
+    import threading
+    import time
+
+    from renderers.image_cache import ImageCache
+
+    cache = ImageCache(max_entries=2, max_bytes=1024)
+    assert cache.get_or_compute("large", lambda: bytes(4096)) == bytes(4096)
+    assert cache.stats()["entries"] == 0
+    for key in range(5):
+        cache.get_or_compute(key, lambda: b"small")
+    assert cache.stats()["entries"] <= 2
+    assert cache.stats()["retained_bytes"] <= 1024
+    started = threading.Event()
+    release = threading.Event()
+
+    def fail():
+        started.set()
+        assert release.wait(5)
+        raise ValueError("expected failure")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(cache.get_or_compute, "failure", fail)
+        assert started.wait(5)
+        second = executor.submit(cache.get_or_compute, "failure", fail)
+        deadline = time.monotonic() + 5
+        while cache.stats()["coalesced"] == 0 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert cache.stats()["coalesced"] == 1
+        release.set()
+        for future in (first, second):
+            with pytest.raises(ValueError, match="expected failure"):
+                future.result(timeout=5)
+    assert cache.get_or_compute("failure", lambda: "recovered") == "recovered"
+
+
+def test_mutable_image_and_disabled_cache_remain_correct(renderer):
+    image = _make_image(320, 240)
+    part = {"type": "image", "image": image}
+    _, _, before = renderer._process_image(part)
+    image.putpixel((30, 30), (255, 0, 0))
+    _, _, after = renderer._process_image(part)
+    assert before != after
+    uncached = create_renderer(
+        load_tokenizer(str(CHECKPOINT)),
+        PaddleOCRVLRendererConfig(max_pixels=MAX_PIXELS, image_cache_max=0),
+    )
+    uncached._process_image(part)
+    uncached._process_image(part)
+    assert uncached.image_cache.stats()["entries"] == 0
+    with pytest.raises(ValueError, match="different processors/configs"):
+        uncached.share_image_cache(renderer)

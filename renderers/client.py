@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import math
+import threading
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -37,6 +38,7 @@ KEPT_TOKENS_IDS_PREFIX = b'"kept_tokens":{"ids":"'
 # vLLM uses this value both when sampled-token evidence is missing and as a
 # lower-bound clamp, so receiving it cannot prove the real logprob was returned.
 VLLM_LOGPROB_SENTINEL = -9999.0
+_mm_encode_lock = threading.Lock()
 
 
 class OverlongPromptError(Exception):
@@ -290,21 +292,27 @@ async def generate(
             # Caller-supplied prompt; if they also gave us pre-computed
             # attribution (e.g. the bridge path in verifiers), thread it
             # through unchanged.
-            return (
+            prepared = (
                 list(prompt_ids),
                 renderer.get_stop_token_ids(),
                 multi_modal_data,
                 prompt_attribution,
             )
-        rendered = renderer.render(messages, tools=tools, add_generation_prompt=True)
-        return (
-            rendered.token_ids,
-            renderer.get_stop_token_ids(),
-            rendered.multi_modal_data,
-            rendered,
-        )
+        else:
+            rendered = renderer.render(messages, tools=tools, add_generation_prompt=True)
+            prepared = (
+                rendered.token_ids,
+                renderer.get_stop_token_ids(),
+                rendered.multi_modal_data,
+                rendered,
+            )
+        mm = prepared[2]
+        # Keep payload encoding in the same worker job so it cannot queue
+        # behind an entire batch of later render requests.
+        features = _build_mm_features(renderer, mm) if mm and not mm.is_empty() else None
+        return (*prepared, features)
 
-    prompt_ids, stop_token_ids, mm_data, prompt_attr = await _maybe_offload(
+    prompt_ids, stop_token_ids, mm_data, prompt_attr, features = await _maybe_offload(
         renderer, _prepare
     )
 
@@ -325,11 +333,6 @@ async def generate(
         "token_ids": prompt_ids,
         "sampling_params": sp,
     }
-    features = (
-        _build_mm_features(renderer, mm_data)
-        if mm_data and not mm_data.is_empty()
-        else None
-    )
     if features is not None:
         body["features"] = features
     if cache_salt is not None:
@@ -453,7 +456,21 @@ def _build_mm_features(
         return _build_qwen_vl_features(mm_data, spatial_merge_size=2)
 
     if issubclass(renderer_cls, PaddleOCRVLRenderer):
-        return _build_paddleocr_vl_features(mm_data)
+        hashes = mm_data.mm_hashes.get("image") or []
+        items = mm_data.mm_items.get("image") or []
+        if not hashes or len(hashes) != len(items):
+            return _build_paddleocr_vl_features(mm_data)
+        key = (
+            "paddleocr-vllm-features-v1",
+            tuple(hashes),
+            tuple(
+                (tuple(it["pixel_values"].shape), str(it["pixel_values"].dtype),
+                 tuple(it["image_grid_thw"].reshape(-1).tolist()))
+                for it in items
+            ),
+            tuple((p.offset, p.length) for p in mm_data.mm_placeholders.get("image") or []),
+        )
+        return renderer.image_cache.get_or_compute(key, lambda: _build_paddleocr_vl_features(mm_data))
 
     raise NotImplementedError(
         f"Multimodal serialization not implemented for {renderer_cls.__name__}. "
@@ -511,9 +528,11 @@ def _build_paddleocr_vl_features(mm_data: MultiModalData) -> dict[str, Any]:
             "image_grid_thw": MultiModalFieldConfig.batched("image"),
         }
         kwargs_items = MultiModalKwargsItems.from_hf_inputs(hf_inputs, config)
-        out["kwargs_data"]["image"] = [
-            encode_mm_kwargs_item(it) for it in kwargs_items["image"]
-        ]
+        # vLLM's module-global MsgpackEncoder has mutable per-call buffers.
+        with _mm_encode_lock:
+            out["kwargs_data"]["image"] = [
+                encode_mm_kwargs_item(it) for it in kwargs_items["image"]
+            ]
         out["mm_hashes"]["image"] = list(mm_data.mm_hashes.get("image") or [])
         out["mm_placeholders"]["image"] = [
             {"offset": p.offset, "length": p.length}
@@ -574,7 +593,8 @@ def _build_qwen_vl_features(
         )
         config = _create_qwen2vl_field_factory(spatial_merge_size)(hf_inputs)
         kwargs_items = MultiModalKwargsItems.from_hf_inputs(hf_inputs, config)
-        encoded = [encode_mm_kwargs_item(it) for it in kwargs_items["image"]]
+        with _mm_encode_lock:
+            encoded = [encode_mm_kwargs_item(it) for it in kwargs_items["image"]]
         out["kwargs_data"]["image"] = encoded
         out["mm_hashes"]["image"] = list(mm_data.mm_hashes.get("image") or [])
         out["mm_placeholders"]["image"] = [
